@@ -1,0 +1,57 @@
+name: Render bang-motion
+on:
+  push:
+    paths:
+      - "bang-trigger.txt"
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Download project
+        run: |
+          URL=$(sed -n '1p' bang-trigger.txt)
+          curl -L -o project.zip "$URL"
+          mkdir -p project
+          unzip -q -o project.zip -d project
+          INDEX=$(find project -name index.html | head -1)
+          if [ -z "$INDEX" ]; then echo "index.html not found in zip"; exit 1; fi
+          echo "PROJECT_DIR=$(dirname "$INDEX")" >> "$GITHUB_ENV"
+          ls -la "$(dirname "$INDEX")"
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install Playwright and Chromium
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Render bang-motion
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          time node export.mjs
+          test -s bang-motion.mp4
+          ffprobe -v error -show_entries format=duration,size -show_entries stream=codec_name,width,height -of default=noprint_wrappers=1 bang-motion.mp4
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "bang-${{ github.run_number }}" "$PROJECT_DIR/bang-motion.mp4" --repo "${{ github.repository }}" --title "Bang-motion ${{ github.run_number }}" --notes "Automated bang-motion render"
+      - name: Delete old bang-motion renders
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --repo "${{ github.repository }}" --limit 100 --json tagName --jq '.[].tagName' | while read -r tag; do
+            case "$tag" in
+              bang-*)
+                if [ "$tag" != "bang-${{ github.run_number }}" ]; then
+                  gh release delete "$tag" --repo "${{ github.repository }}" --yes --cleanup-tag
+                fi
+                ;;
+            esac
+          done
